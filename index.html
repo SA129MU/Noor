@@ -251,5 +251,3 @@ let IP;addEventListener('beforeinstallprompt',e=>{e.preventDefault();IP=e;$('#in
 $('#inst').onclick=async()=>{if(!IP)return;IP.prompt();await IP.userChoice;IP=null;$('#inst').hidden=true};
 addEventListener('appinstalled',()=>$('#inst').hidden=true);
 </script></body></html>
-
-<!-- Trigger Android APK build workflow -->
