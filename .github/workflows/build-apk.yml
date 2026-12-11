@@ -1,0 +1,116 @@
+name: Build Noor Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-apk.yml'
+      - 'index.html'
+      - 'manifest.json'
+      - 'sw.js'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare offline web assets
+        run: |
+          set -euo pipefail
+          mkdir -p www/data www/fonts www/assets
+
+          cp index.html manifest.json sw.js www/
+          cp icon-192.png icon-512.png icon-maskable.png www/
+          cp icon-512.png www/assets/icon-only.png
+
+          python3 - <<'PY'
+          import re, urllib.request, pathlib
+          css_url = "https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Reem+Kufi:wght@500;700&family=Tajawal:wght@400;700"
+          req = urllib.request.Request(css_url, headers={"User-Agent":"Mozilla/5.0"})
+          css = urllib.request.urlopen(req, timeout=30).read().decode()
+          out = pathlib.Path("www/fonts")
+          n = 0
+          def localize(m):
+              global n
+              url = m.group(1)
+              if not url.endswith(".woff2"):
+                  return m.group(0)
+              n += 1
+              name = f"font-{n}.woff2"
+              data = urllib.request.urlopen(url, timeout=30).read()
+              (out / name).write_bytes(data)
+              return f"url(./{name})"
+          css = re.sub(r"url\((https://[^)]+)\)", localize, css)
+          (out / "fonts.css").write_text(css, encoding="utf-8")
+          print(f"Downloaded {n} local font files")
+          PY
+
+          API=https://api.alquran.cloud/v1
+          for edition in quran-uthmani ar.muyassar ar.jalalayn ar.alafasy; do
+            curl -fLsS --retry 5 "$API/quran/$edition" -o "www/data/$edition.json"
+          done
+          curl -fLsS --retry 5 "$API/edition?format=audio&language=ar&type=versebyverse" -o www/data/audio-editions.json
+
+          HADITH=https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions
+          for collection in bukhari muslim; do
+            curl -fLsS --retry 5 "$HADITH/ara-$collection.min.json" -o "www/data/ara-$collection.min.json"
+          done
+
+          echo "Offline data sizes:"
+          du -h www/data/*
+
+      - name: Build Android APK
+        run: |
+          set -euo pipefail
+          npm init -y >/dev/null
+          npm install @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0 @capacitor/local-notifications@6.1.1 @capacitor/assets@3.0.5
+          npx cap init "نور" com.sa129mu.noor --web-dir www
+          npx cap add android
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          permissions = """<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+          <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+          <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+          <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>"""
+          s = s.replace("</manifest>", permissions + "\n</manifest>")
+          p.write_text(s)
+          PY
+          npx capacitor-assets generate --android --iconBackgroundColor '#0a3f36' --splashBackgroundColor '#0a3f36'
+          npx cap sync android
+          cd android
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../Noor.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Noor-Android-APK
+          path: Noor.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: noor-android-v1.3-${{ github.run_number }}
+          name: نور Android v1.3 (${{ github.run_number }})
+          body: |
+            تطبيق نور بصيغة APK.
+            يحتوي التطبيق على بيانات المصحف والتفاسير والأحاديث والخطوط محليًا.
+            التلاوات الصوتية يمكن تنزيلها من داخل التطبيق لاستخدامها دون إنترنت.
+          files: Noor.apk
